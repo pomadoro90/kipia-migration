@@ -1,0 +1,53 @@
+-- ---------------------------------------------------------------------------
+-- pgloader: MS SQL (Kipia.dbo) -> PostgreSQL (kipia_mssql), промежуточная схема stg_mssql.
+--
+-- Почему не сразу в kipia: выверенная целевая схема (snake_case, ci-
+-- коллация, EXCLUDE, ltree, секции) создаётся нашими скриптами, а pgloader
+-- умеет только понижать регистр имён (EmployeeId -> employeeid). Поэтому
+-- pgloader переносит структуру и данные «как есть» в staging, а
+-- 20_stage_to_target.sql раскладывает их по выверенным таблицам.
+-- Переменные окружения подставляет run_pgloader.sh.
+-- ---------------------------------------------------------------------------
+LOAD DATABASE
+     FROM mssql://{{MSSQL_USER}}:{{MSSQL_PASSWORD}}@{{MSSQL_HOST}}:{{MSSQL_PORT}}/Kipia
+     INTO postgresql://{{PG_USER}}:{{PG_PASSWORD}}@{{PG_HOST}}:{{PG_PORT}}/{{PG_DB}}
+
+WITH include drop, create tables, create no indexes, no foreign keys,
+     reset no sequences, downcase identifiers,
+     workers = 4, concurrency = 1, batch rows = 50000,
+     prefetch rows = 50000
+
+SET work_mem to '64MB', maintenance_work_mem to '512MB', timezone to 'UTC'
+
+-- Приведения типов. uniqueidentifier и bit не переопределяются: у pgloader для
+-- них свои функции преобразования (порядок байтов GUID, bit -> boolean).
+-- datetimeoffset забирается текстом со смещением и приводится к timestamptz
+-- уже в 20_stage_to_target.sql — так смещение +03:00 гарантированно не теряется.
+-- timestamp в каталоге MS SQL — это rowversion (8 байт), не дата.
+-- drop default: значения по умолчанию в staging не нужны, а функции T-SQL
+-- (SYSUTCDATETIME() и т.п.) pgloader переносит как строку — таблица не создаётся.
+CAST type tinyint to smallint drop typemod,
+     type money to numeric drop typemod,
+     type datetimeoffset to text drop typemod,
+     type datetime2 to timestamp drop default drop typemod,
+     type timestamp to bytea drop typemod,
+     type nvarchar to text drop typemod,
+     type xml to text drop typemod
+-- varbinary НЕ переопределяем: собственное правило без «using byte-vector-to-bytea»
+-- записывает в bytea текстовое представление массива байтов «#(37 80 68 ...)».
+-- decimal pgloader читает из MS SQL с потерей точности (~7 значащих цифр):
+-- facility (широта/долгота decimal(9,6)) дозагружает uniload.py (migrate_all.sh)
+
+-- PartCategory (hierarchyid) pgloader не переносит: её (16 строк) переносит
+-- единый загрузчик uniload.py с преобразованием узла в ltree.
+-- Журналы (заполняются кодом) не переносятся.
+INCLUDING ONLY TABLE NAMES LIKE '%' IN SCHEMA 'dbo'
+EXCLUDING TABLE NAMES LIKE 'PartCategory', 'StockAudit', 'ErrorLog' IN SCHEMA 'dbo'
+
+ALTER SCHEMA 'dbo' RENAME TO 'stg_mssql'
+
+-- uuid-ossp: pgloader переводит DEFAULT NEWSEQUENTIALID()/NEWID() в uuid_generate_v1()/v4()
+BEFORE LOAD DO
+  $$ CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; $$,
+  $$ DROP SCHEMA IF EXISTS stg_mssql CASCADE; $$,
+  $$ CREATE SCHEMA stg_mssql; $$;

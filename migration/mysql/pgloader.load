@@ -1,0 +1,36 @@
+-- ---------------------------------------------------------------------------
+-- pgloader: MySQL (база kipia) -> PostgreSQL, промежуточная схема stg_mysql.
+--
+-- pgloader сам переносит структуру (CREATE TABLE по своим правилам типов) и
+-- данные. Выверенная схема kipia (ci-коллация, EXCLUDE, ltree, секции,
+-- VIRTUAL-столбцы) создаётся нашими скриптами, поэтому pgloader пишет в
+-- staging, а 20_stage_to_target.sql раскладывает строки по целевым таблицам.
+-- Переменные {{...}} подставляет pgloader из окружения (см. run_pgloader.sh).
+-- ---------------------------------------------------------------------------
+LOAD DATABASE
+     FROM mysql://{{MYSQL_USER}}:{{MYSQL_PASSWORD}}@{{MYSQL_HOST}}:{{MYSQL_PORT}}/kipia
+     INTO postgresql://{{PG_USER}}:{{PG_PASSWORD}}@{{PG_HOST}}:{{PG_PORT}}/{{PG_DB}}
+
+WITH include drop, create tables, create no indexes, no foreign keys,
+     reset no sequences, downcase identifiers,
+     workers = 4, concurrency = 1, batch rows = 50000, prefetch rows = 50000
+
+SET PostgreSQL PARAMETERS work_mem to '64MB', maintenance_work_mem to '512MB', timezone to 'UTC'
+SET MySQL PARAMETERS character_set_results = 'utf8mb3'
+
+-- Приведения типов (остальное — правила pgloader по умолчанию:
+-- tinyint(1) -> boolean, json -> jsonb, longblob -> bytea, ...).
+-- TIME в MySQL — длительность до 838 ч, а time в PostgreSQL — время суток
+-- (не больше 24:00): забираем текстом и приводим к interval в 20_stage_to_target.sql.
+-- DATETIME не хранит часовой пояс -> timestamp без зоны.
+CAST type time to text drop typemod,
+     type datetime to timestamp drop default drop typemod using zero-dates-to-null
+
+-- Журналы (заполняются кодом) не переносятся
+EXCLUDING TABLE NAMES MATCHING 'error_log', 'stock_audit'
+
+ALTER SCHEMA 'kipia' RENAME TO 'stg_mysql'
+
+BEFORE LOAD DO
+  $$ DROP SCHEMA IF EXISTS stg_mysql CASCADE; $$,
+  $$ CREATE SCHEMA stg_mysql; $$;

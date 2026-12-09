@@ -1,0 +1,92 @@
+# Стенд: три источника (Oracle, MySQL, MS SQL) с одинаковой моделью из 41 таблицы,
+# цель PostgreSQL 18 (три базы: kipia_oracle, kipia_mysql, kipia_mssql) и контейнер
+# инструментов.
+#   docker compose up -d --wait      # ~3–5 минут на первый старт Oracle
+#   ./migrate_all.sh                 # полный цикл «от А до Я» с замерами скорости
+# Памяти Docker Desktop нужно не меньше 8 ГБ, диска — около 15 ГБ.
+services:
+  oracle:
+    image: gvenzl/oracle-free:23        # Oracle Database 23ai Free (полный образ: есть sqlldr)
+    environment:
+      ORACLE_PASSWORD: Oracle_2026
+    ports: ["1521:1521"]
+    volumes:
+      - .:/opt/kipia                    # журналы SQL*Loader пишутся в data/oracle/log
+    healthcheck:
+      test: ["CMD", "healthcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 60s
+
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: Kipia_2026
+    # mysql_native_password — pgloader 3.6 не умеет caching_sha2_password;
+    # secure-file-priv='' — LOAD DATA INFILE читает файлы из /opt/kipia/data/mysql;
+    # двоичный журнал не нужен (быстрее массовая загрузка)
+    command: ["--default-authentication-plugin=mysql_native_password",
+              "--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_as_ci",
+              "--default-time-zone=+00:00", "--secure-file-priv=", "--local-infile=1",
+              "--disable-log-bin", "--innodb-buffer-pool-size=1G", "--innodb-log-file-size=512M"]
+    ports: ["3306:3306"]
+    volumes:
+      - .:/opt/kipia:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -uroot -pKipia_2026 --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Developer
+      MSSQL_SA_PASSWORD: Kipia_2026!
+    ports: ["1433:1433"]
+    volumes:
+      - .:/opt/kipia:ro
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' -b"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_PASSWORD: postgres
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements",
+              "-c", "max_wal_size=8GB", "-c", "shared_buffers=1GB", "-c", "maintenance_work_mem=512MB"]
+    ports: ["5432:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+  tools:                                 # ora2pg + pgloader + psql + python
+    build: ./migration
+    depends_on:
+      oracle:   {condition: service_healthy}
+      mysql:    {condition: service_healthy}
+      mssql:    {condition: service_healthy}
+      postgres: {condition: service_healthy}
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      ORA_DSN: oracle:1521/FREEPDB1
+      ORA_USER: kipia
+      ORA_PASSWORD: Kipia_2026
+      MYSQL_HOST: mysql
+      MYSQL_USER: kipia
+      MYSQL_PASSWORD: Kipia_2026
+      MSSQL_HOST: mssql
+    volumes:
+      - .:/opt/kipia
+    working_dir: /opt/kipia
+    command: ["sleep", "infinity"]
