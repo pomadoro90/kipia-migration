@@ -1,0 +1,19 @@
+# Сгенерированные данные и журналы (создаются migrate_all.sh)
+/data/
+/logs/
+/report/
+/migration/*/out/
+/migration/oracle/reports/
+/validation/report_*.md
+
+# Служебные файлы ОС и редакторов
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/

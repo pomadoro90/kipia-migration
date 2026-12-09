@@ -127,10 +127,8 @@ def report():
                               sum(float(r["seconds"]) for r in rest)))
             for name, n, sec in items:
                 speed = f"{n / sec:,.0f}".replace(",", " ") if sec else "—"
-                md.append(f"| {SRC_NAMES.get(src, src)} | {method} | {name} | {n:,} | {sec:.2f} | {speed} |"
-                          .replace(",", " ", 1) if False else
-                          f"| {SRC_NAMES.get(src, src)} | {method} | {name} | " + f"{n:,}".replace(",", " ")
-                          + f" | {sec:.2f} | {speed} |")
+                n_txt = f"{n:,}".replace(",", " ")
+                md.append(f"| {SRC_NAMES.get(src, src)} | {method} | {name} | {n_txt} | {sec:.2f} | {speed} |")
     out = ROOT / "report" / "bench.md"
     out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(md) + "\n", encoding="utf-8")

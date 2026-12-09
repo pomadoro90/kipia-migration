@@ -1,5 +1,5 @@
 -- =====================================================================
---  Источник: MySQL 8.4, база kipia — вся модель (41 таблица)
+--  Источник: MySQL 8.0, база kipia — вся модель (41 таблица)
 --  «КИПиА газотранспортного предприятия»: оборудование и измерения,
 --  персонал и склад запчастей.
 --
@@ -529,8 +529,8 @@ CREATE TABLE purchase_order_line (
     CONSTRAINT ck_po_line_price CHECK (unit_price >= 0)
 ) ENGINE = InnoDB;
 
--- Пользователь для pgloader. MySQL 8.4: pgloader 3.6 не умеет caching_sha2_password,
--- поэтому — mysql_native_password (в 8.4 включается параметром сервера, см. docker-compose.yml)
+-- Пользователь для pgloader. pgloader 3.6 не умеет caching_sha2_password,
+-- поэтому пользователь создаётся с mysql_native_password (см. docker-compose.yml).
 DROP USER IF EXISTS 'kipia'@'%';
 CREATE USER 'kipia'@'%' IDENTIFIED WITH mysql_native_password BY 'Kipia_2026';
 GRANT ALL PRIVILEGES ON kipia.* TO 'kipia'@'%';

@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Структура репозитория и поток выполнения</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="cover">
+  <div>
+    <div class="badge">Методическое пособие · 02</div>
+    <div class="kicker">Разбор кодовой базы</div>
+    <h1>Структура репозитория и поток выполнения</h1>
+    <p class="subtitle">Что делает каждый файл, как связаны генератор, загрузчик,
+    утилиты и валидатор; что было удалено при подготовке к защите</p>
+  </div>
+  <div class="cover-art">
+    <b>Пять слоёв проекта:</b><br><br>
+    1. модель — <code>generator/spec.py</code><br>
+    2. данные — <code>generator/generate.py</code><br>
+    3. источники — <code>source/*</code><br>
+    4. перенос — <code>migration/*</code><br>
+    5. проверка — <code>validation/*</code> + <code>target/90_smoke_tests.sql</code>
+  </div>
+  <div class="meta">Версия проекта 2.7 · подготовка к защите · 2026</div>
+</div>
+
+<h2>Содержание</h2>
+<div class="toc">
+  <div>1. Карта репозитория</div>
+  <div>2. Модель как единый источник истины</div>
+  <div>3. Генератор данных</div>
+  <div>4. Оркестратор <code>migrate_all.sh</code></div>
+  <div>5. Единый загрузчик <code>uniload.py</code></div>
+  <div>6. Валидатор и замеры</div>
+  <div>7. Вспомогательные модули</div>
+  <div>8. Docker-стенд</div>
+  <div>9. Что удалено и почему</div>
+  <div>10. Как проследить путь одной строки</div>
+</div>
+
+<h2>1. Карта репозитория</h2>
+
+<table>
+<tr><th>Путь</th><th>Назначение</th><th>Ключевые сущности</th></tr>
+<tr><td><code>generator/spec.py</code></td>
+    <td>единое описание модели</td>
+    <td>41 таблица, столбцы, виды значений, имена в трёх СУБД</td></tr>
+<tr><td><code>generator/generate.py</code></td>
+    <td>синтетические данные и скрипты загрузки</td>
+    <td><code>measurement</code>, CSV/TSV/UTF-16, SQL*Loader, LOAD DATA, BULK INSERT</td></tr>
+<tr><td><code>source/oracle/</code></td>
+    <td>схема и код Oracle</td>
+    <td><code>01_schema.sql</code>, <code>02_code.sql</code>, <code>00_create_user.sql</code></td></tr>
+<tr><td><code>source/mysql/</code></td>
+    <td>схема и код MySQL</td>
+    <td><code>01_schema.sql</code>, <code>02_code.sql</code></td></tr>
+<tr><td><code>source/mssql/</code></td>
+    <td>схема и код SQL Server</td>
+    <td><code>01_schema.sql</code>, <code>02_code.sql</code></td></tr>
+<tr><td><code>target/postgresql/</code></td>
+    <td>выверенная цель</td>
+    <td><code>00_database</code>, <code>01_migr_utils</code>, <code>02_schema</code>,
+        <code>03_code</code>, <code>90_smoke_tests</code></td></tr>
+<tr><td><code>migration/oracle/</code></td>
+    <td>маршрут Oracle</td>
+    <td><code>ora2pg.conf</code>, <code>run_ora2pg.sh</code>, <code>10_precheck.sql</code></td></tr>
+<tr><td><code>migration/mysql/</code></td>
+    <td>маршрут MySQL</td>
+    <td><code>pgloader.load</code>, <code>run_pgloader.sh</code>,
+        <code>20_stage_to_target.sql</code></td></tr>
+<tr><td><code>migration/mssql/</code></td>
+    <td>маршрут SQL Server</td>
+    <td>то же + <code>freetds.conf</code></td></tr>
+<tr><td><code>migration/common/</code></td>
+    <td>общие модули</td>
+    <td><code>stage_sql.py</code> — генератор SQL, <code>pretty.py</code> — таблицы в терминале</td></tr>
+<tr><td><code>migration/uniload.py</code></td>
+    <td>единый загрузчик</td>
+    <td>SELECT → очередь → COPY</td></tr>
+<tr><td><code>validation/</code></td>
+    <td>сверка и замеры</td>
+    <td><code>validate.py</code>, <code>bench.py</code></td></tr>
+<tr><td><code>docs/</code></td>
+    <td>документация</td>
+    <td><code>normalization.md</code>, <code>manual/</code></td></tr>
+</table>
+
+<p>Репозиторий намеренно плоский: нет пакета Python, нет сборки, нет
+зависимостей, кроме Docker-образов. Все скрипты запускаются из корня проекта
+или из контейнера <code>tools</code>; пути считаются от каталога файла, а не от
+текущего каталога пользователя.</p>
+
+<h2>2. Модель как единый источник истины</h2>
+
+<p><code>generator/spec.py</code> — самый важный файл проекта. В нём описаны
+все 41 таблица и все столбцы. Остальные компоненты не дублируют это описание, а
+читают его:</p>
+
+<ul>
+  <li>генератор — порядок столбцов и форматы файлов;</li>
+  <li><code>uniload.py</code> — список таблиц и преобразования значений;</li>
+  <li><code>validate.py</code> — столбцы для SELECT и правила нормализации;</li>
+  <li><code>stage_sql.py</code> — приведение типов при раскладке staging;</li>
+  <li><code>bench.py</code> — соответствие имён MS SQL и модели.</li>
+</ul>
+
+<h3>Две структуры: <code>C</code> и <code>T</code></h3>
+
+<pre><code>@dataclass
+class C:
+    name: str      # имя в Oracle (верхний регистр), MySQL и PostgreSQL
+    kind: str      # логический вид значения
+
+@dataclass
+class T:
+    name: str
+    area: str      # 'A' или 'B'
+    pk: list[str]
+    cols: list[C]
+    identity: bool
+    log: bool</code></pre>
+
+<p><code>C.kind</code> — это не тип PostgreSQL и не тип Oracle. Это
+<b>логический вид</b> значения, который знает, как его хранить и сравнивать в
+каждой СУБД. Например, <code>kind="ts_utc"</code> означает «момент времени,
+хранящийся в UTC»: в Oracle это <code>TIMESTAMP(0)</code>, в MySQL —
+<code>DATETIME</code>, в SQL Server — <code>datetime2(0)</code>, в PostgreSQL —
+<code>timestamptz(0)</code>.</p>
+
+<table>
+<tr><th>kind</th><th>Смысл</th><th>PostgreSQL</th></tr>
+<tr><td><code>int</code></td><td>целое</td><td><code>integer</code>/<code>smallint</code></td></tr>
+<tr><td><code>num</code></td><td>точное число</td><td><code>numeric(p,s)</code></td></tr>
+<tr><td><code>float</code></td><td>двоичное число</td><td><code>double precision</code></td></tr>
+<tr><td><code>str</code>, <code>char</code></td><td>строка</td><td><code>varchar</code>/<code>char</code></td></tr>
+<tr><td><code>bool</code></td><td>0/1</td><td><code>boolean</code></td></tr>
+<tr><td><code>uuid</code></td><td>GUID строкой</td><td><code>uuid</code></td></tr>
+<tr><td><code>d</code></td><td>дата без времени</td><td><code>date</code></td></tr>
+<tr><td><code>ts</code></td><td>локальное время</td><td><code>timestamp(0)</code></td></tr>
+<tr><td><code>ts_utc</code></td><td>UTC по соглашению</td><td><code>timestamptz(0)</code></td></tr>
+<tr><td><code>tstz</code></td><td>момент с зоной</td><td><code>timestamptz(0)</code></td></tr>
+<tr><td><code>interval</code></td><td>длительность</td><td><code>interval</code></td></tr>
+<tr><td><code>json</code>, <code>xml</code>, <code>clob</code></td><td>документы</td>
+    <td><code>jsonb</code>, <code>xml</code>, <code>text</code></td></tr>
+<tr><td><code>blobhex</code></td><td>двоичные данные</td><td><code>bytea</code></td></tr>
+<tr><td><code>hier</code></td><td>иерархический путь</td><td><code>ltree</code></td></tr>
+</table>
+
+<p>Имена тоже вычисляются: <code>T.ora_name</code> — верхний регистр,
+<code>T.ms_name</code> — <code>dbo.[PascalCase]</code>, <code>T.pg_name</code> —
+<code>kipia.snake_case</code>. Поэтому одна запись модели даёт согласованные
+имена во всех четырёх местах.</p>
+
+<h2>3. Генератор данных</h2>
+
+<p><code>generate.py</code> создаёт <b>одни и те же факты</b> в трёх форматах.
+Это не три независимых генератора: сначала строится общая модель в памяти
+(<code>Rows</code>), затем она пишется в три файловых формата.</p>
+
+<table>
+<tr><th>Источник</th><th>Формат</th><th>Особенность</th></tr>
+<tr><td>Oracle</td><td>CSV UTF-8 + <code>.ctl</code></td>
+    <td>пустое поле = NULL; BLOB грузится через hex-строку и staging</td></tr>
+<tr><td>MySQL</td><td>TSV UTF-8</td><td><code>\N</code> = NULL; табуляция и перевод строки экранируются</td></tr>
+<tr><td>SQL Server</td><td>TSV UTF-16LE с BOM</td>
+    <td><code>widechar</code>; пустое поле = NULL с <code>KEEPNULLS</code></td></tr>
+</table>
+
+<h3>Потоковая телеметрия</h3>
+
+<p>Самая большая таблица — <code>measurement</code>. Держать 10 млн строк в
+памяти бессмысленно, поэтому генератор пишет их потоком: для каждого датчика
+идёт временной ряд, значение формируется как номинальное + дрейф + суточная
+синусоида + шум + редкие выбросы. Тревоги вычисляются <b>тем же алгоритмом</b>,
+что и триггер <code>trg_measurement_alarm</code>, и сразу попадают в
+<code>alarm_event</code>. Поэтому данные источника и данные цели согласованы без
+отдельной пост-обработки.</p>
+
+<div class="note">
+<b>Зачем одинаковые данные?</b> Чтобы разница в скорости и в контрольных суммах
+зависела от СУБД и инструмента, а не от случайного зерна. Генератор использует
+фиксированное зерно <code>--seed 2026</code>; при повторном запуске получаются
+те же строки.
+</div>
+
+<h3>Скрипты загрузки</h3>
+<p>Генератор создаёт не только данные, но и <code>load.sh</code> /
+<code>load.sql</code> для каждой СУБД. В них уже учтены ограничения:</p>
+<ul>
+  <li>Oracle: <code>SQL*Loader</code>, для <code>measurement</code> —
+      <code>DIRECT=TRUE</code>; BLOB — через промежуточную таблицу
+      <code>STG_*_BLOB</code> и <code>TO_BLOB(HEXTORAW(...))</code>;</li>
+  <li>MySQL: <code>LOAD DATA INFILE</code>, <code>foreign_key_checks=0</code>,
+      hex → <code>UNHEX</code>;</li>
+  <li>SQL Server: <code>BULK INSERT</code> с <code>widechar</code>,
+      <code>TABLOCK</code>, <code>KEEPIDENTITY</code>, для hierarchyid и
+      varbinary — через временную таблицу.</li>
+</ul>
+
+<h2>4. Оркестратор <code>migrate_all.sh</code></h2>
+
+<p>Скрипт — не «просто набор команд», а небольшой фреймворк с журналированием и
+замерами. Его функции:</p>
+
+<dl>
+  <dt><code>stage_head</code> / <code>stage_foot</code></dt>
+  <dd>заголовок этапа и общее время.</dd>
+  <dt><code>step</code></dt>
+  <dd>выполняет команду, пишет полный вывод в <code>logs/raw/</code>, на экран
+      выводит только ✔/✖ и время. При ошибке показывает последние 25 строк.</dd>
+  <dt><code>bench</code></dt>
+  <dd>оборачивает <code>step</code>, замеряет секунды и число строк, дописывает
+      строку в <code>logs/bench.csv</code>.</dd>
+  <dt><code>psql_t</code></dt>
+  <dd>запуск <code>psql</code> внутри контейнера <code>tools</code> с
+      <code>ON_ERROR_STOP=1</code>.</dd>
+  <dt><code>run</code></dt>
+  <dd>запускает этап и дублирует вывод в <code>logs/&lt;время&gt;_&lt;этап&gt;.log</code>.</dd>
+</dl>
+
+<p>Каждый этап можно вызвать отдельно: <code>./migrate_all.sh target mysql</code>.
+Внутри этапа <code>sources</code> используется отдельный процесс
+<code>_src</code>, чтобы ошибка одного источника не прерывала загрузку двух
+других; в конце этап сообщает, какие источники не загрузились.</p>
+
+<div class="warn">
+<b>Почему <code>set -euo pipefail</code> и одновременно <code>|| true</code>?</b>
+В оркестраторе ошибка шага должна быть видна и, как правило, останавливать
+этап. Но некоторые команды (например, <code>pp</code> — разбор журнала) не
+должны ронять весь этап, если журнал ещё не создан. Поэтому такие вызовы
+явно помечены <code>|| true</code>, а не скрыты глобально.
+</div>
+
+<h3>Соглашение об именах журналов</h3>
+<pre><code>logs/2026-12-09_184500_data.log          # вывод этапа
+logs/raw/2026-12-09_184500_data_01.log   # вывод первой команды этапа
+logs/bench.csv                           # сводные замеры
+logs/bench_tables.csv                    # замеры по таблицам
+</code></pre>
+
+<h2>5. Единый загрузчик <code>uniload.py</code></h2>
+
+<p>Это ключевой инструмент честного сравнения. Он не использует ora2pg или
+pgloader: для каждого источника работает один и тот же алгоритм.</p>
+
+<div class="flow">
+  <div class="box"><b>Читатель</b><br>SELECT пачками по 20 000<br>родной драйвер</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>Очередь</b><br><code>queue.Queue(maxsize=8)</code></div>
+  <div class="arrow">→</div>
+  <div class="box"><b>Писатель</b><br><code>COPY FROM STDIN</code><br>psycopg 3</div>
+</div>
+
+<p>Чтение и запись идут в двух потоках. Пока PostgreSQL принимает очередную
+пачку, драйвер уже читает следующую. Это не «параллелизм ради параллелизма»:
+без него время зависело бы от того, кто быстрее — источник или приёмник, и
+сравнение стало бы нечестным.</p>
+
+<h3>Преобразования значений</h3>
+<p>Драйверы отдают разные Python-типы, а <code>COPY</code> ждёт текст в
+определённом виде. <code>converter(c, source)</code> возвращает функцию
+доводки:</p>
+<ul>
+  <li><code>ts_utc</code>/<code>tstz</code> — добавить UTC, если драйвер потерял зону;</li>
+  <li><code>bool</code> — привести к <code>bool</code>;</li>
+  <li><code>interval</code> для MS SQL — минуты → <code>timedelta</code>;</li>
+  <li><code>hier</code> — <code>/1/2/</code> → <code>1.2</code> для ltree;</li>
+  <li><code>uuid</code> — нижний регистр;</li>
+  <li><code>json</code> — сериализовать обратно в JSON (Oracle отдаёт уже разобранный объект);</li>
+  <li><code>xml</code>/<code>clob</code> — прочитать LOB;</li>
+  <li><code>blobhex</code> — прочитать BLOB в <code>bytes</code>.</li>
+</ul>
+
+<p>Перед загрузкой таблицы очищаются, все триггеры (включая FK-триггеры)
+выключаются через <code>migr.set_triggers</code>. После — включаются, а FK
+проверяются отдельно <code>migr.check_foreign_keys()</code>. Это позволяет
+грузить таблицы в любом порядке и не запускать повторно триггер тревог.</p>
+
+<h2>6. Валидатор и замеры</h2>
+
+<h3><code>validation/validate.py</code></h3>
+<p>Четыре команды:</p>
+<table>
+<tr><th>Команда</th><th>Что сравнивает</th></tr>
+<tr><td><code>counts</code></td><td>число строк в каждой таблице: источник и цель</td></tr>
+<tr><td><code>checksums</code></td><td>md5-сумму нормализованных строк</td></tr>
+<tr><td><code>keys</code></td><td>множество PK/UNIQUE из каталогов СУБД</td></tr>
+<tr><td><code>cross</code></td><td>три целевые базы между собой</td></tr>
+</table>
+
+<p>Нормализация — это не «приведение к строке». Для каждого <code>kind</code>
+своё правило: даты → ISO, интервалы → секунды, JSON → канонический вид с
+сортировкой ключей, XML → без пробелов между тегами, ltree и hierarchyid → один
+формат <code>/1/2/</code>. Благодаря этому одна и та же строка из Oracle и
+PostgreSQL даёт одинаковый md5.</p>
+
+<h3><code>validation/bench.py</code></h3>
+<p>Разбирает журналы утилит и строит <code>report/bench.md</code>. Для каждой
+пары «источник + способ + фаза» берётся последняя запись; для таблиц —
+последняя запись по каждой таблице. Отдельно выводится самая большая таблица
+<code>measurement</code>, потому что она определяет общую скорость.</p>
+
+<h2>7. Вспомогательные модули</h2>
+
+<h3><code>migration/common/stage_sql.py</code></h3>
+<p>Генерирует <code>20_stage_to_target.sql</code> из <code>spec.py</code>. Это
+важно: SQL раскладки не пишется руками и не может разойтись с моделью. Для
+каждого столбца выбирается приведение по <code>kind</code>:</p>
+<pre><code>uuid        → x::text::uuid
+bool        → (x)::text IN ('1','t','true')
+ts_utc      → x::timestamp AT TIME ZONE 'UTC'
+interval    → x::interval (MySQL) / make_interval(mins =&gt; x::int) (MS SQL)
+json        → x::jsonb
+hier        → migr.hierarchyid_to_ltree(x::text)</code></pre>
+
+<h3><code>migration/common/pretty.py</code></h3>
+<p>Превращает «сырой» вывод утилит в компактные таблицы для терминала и
+слайдов. Парсеры <code>p_sqlldr</code>, <code>p_mysql</code>,
+<code>p_mssql</code>, <code>p_ora2pg</code>, <code>p_pgloader</code>,
+<code>p_stage</code> знают форматы журналов. Если журнал не найден, выводится
+пустая строка, а не ошибка.</p>
+
+<h2>8. Docker-стенд</h2>
+
+<p><code>migration/Dockerfile</code> собирает контейнер инструментов на базе
+<code>postgres:18</code>. В нём:</p>
+<ul>
+  <li><code>ora2pg</code>, <code>pgloader</code>, <code>freetds-bin</code>,
+      Perl-модули <code>DBD::Pg</code>, <code>DBI</code>;</li>
+  <li>Oracle Instant Client (basic, sdk, sqlplus) и <code>DBD::Oracle</code>,
+      собранный через <code>cpanm</code>;</li>
+  <li>Python 3 и драйверы <code>oracledb</code>, <code>pymssql</code>,
+      <code>mysql-connector-python</code>, <code>psycopg[binary]</code>.</li>
+</ul>
+
+<p>Контейнер <code>tools</code> зависит от здоровья всех четырёх СУБД. Это
+избавляет от гонок: пока Oracle не готов, <code>migrate_all.sh</code> не
+начнёт работу.</p>
+
+<div class="warn">
+<b>Ресурсы.</b> Oracle Free и SQL Server 2022 — тяжёлые образы. Для комфортной
+работы нужно не менее 8 ГБ памяти и около 15 ГБ диска. На слабой машине
+первый старт Oracle может занять 5–15 минут.
+</div>
+
+<h2>9. Что удалено и почему</h2>
+
+<p>При подготовке к защите из репозитория удалено только то, что не участвует
+в работе и не объясняет проект:</p>
+
+<table>
+<tr><th>Что</th><th>Почему удалено</th></tr>
+<tr><td><code>validation/vendor/mermaid.min.js</code> (3,5 МБ) и лицензия</td>
+    <td>Ни один скрипт, HTML или отчёт проекта не ссылается на Mermaid.
+        Библиотека попала в архив случайно и только увеличивала размер.</td></tr>
+<tr><td><code>migr.insert_from_text_stage()</code></td>
+    <td>Функция не вызывается ни из одного SQL- или Python-файла. Раскладка
+        staging выполняется сгенерированным <code>20_stage_to_target.sql</code>.</td></tr>
+<tr><td>Мёртвая ветка <code>stage_sql.py</code> для <code>part_category</code>
+        в MS SQL</td>
+    <td>Таблица пропускается и переносится <code>uniload.py</code>; ветка
+        <code>vpartcategoryexport</code> никогда не выполнялась.</td></tr>
+<tr><td>Устаревший <code>docs/normalization.md</code></td>
+    <td>В нём были имена <code>ASSETS</code>, <code>KipiaHR</code> и файл
+        <code>06_cross_system_fk.sql</code>, которых в проекте нет. Документ
+        переписан под фактическую модель.</td></tr>
+</table>
+
+<p>Сознательно <b>оставлены</b> все комментарии «МИГР:» в целевой схеме и коде:
+они объясняют, почему тип или ограничение изменены. Это не «шум», а материал
+для защиты. Также оставлены сгенерированные <code>20_stage_to_target.sql</code>:
+они нужны во время выполнения, хотя их можно пересоздать.</p>
+
+<h2>10. Как проследить путь одной строки</h2>
+
+<p>Хороший способ понять проект — взять одну строку и пройти по ней.</p>
+
+<ol>
+  <li><b>Генерация.</b> В <code>data/oracle/csv/employee_absence.csv</code>
+      появляется строка с <code>absence_id=1</code>.</li>
+  <li><b>Источник.</b> SQL*Loader кладёт её в <code>KIPIA.EMPLOYEE_ABSENCE</code>;
+      триггер <code>trg_absence_no_overlap</code> проверяет, что период не
+      пересекается с другим.</li>
+  <li><b>Перенос.</b> <code>uniload.py</code> читает
+      <code>SELECT ... FROM EMPLOYEE_ABSENCE</code>, преобразует
+      <code>starts_at</code>/<code>ends_at</code> в timestamp и пишет
+      <code>COPY kipia.employee_absence</code>.</li>
+  <li><b>Цель.</b> В PostgreSQL срабатывает <code>EXCLUDE</code>, если период
+      пересекается; FK проверяется после загрузки.</li>
+  <li><b>Сверка.</b> <code>validate.py checksums</code> нормализует даты и
+      считает md5; суммы источника и цели совпадают.</li>
+  <li><b>Тест.</b> <code>90_smoke_tests.sql</code> пытается вставить
+      пересекающийся период и ожидает SQLSTATE <code>23P01</code>.</li>
+</ol>
+
+<p>Если на любом шаге появляется расхождение, <code>validate.py</code> умеет
+показать первые различающиеся строки по первичному ключу — это быстрее, чем
+вручную сравнивать миллионы строк.</p>
+
+<h2>Коротко для защиты</h2>
+
+<div class="def">
+<p><b>Почему такая структура?</b> Модель описана один раз в
+<code>spec.py</code>; генератор, загрузчик, валидатор и генератор staging-SQL
+читают её. Поэтому невозможно «забыть» столбец в одном месте: он либо есть в
+модели, либо его нет нигде.</p>
+<p><b>Почему оркестратор на bash?</b> Он не требует Python-окружения на хосте и
+прозрачно показывает каждый шаг в терминале. Вся логика работы с данными — в
+Python, а bash отвечает только за порядок, журналы и замеры.</p>
+</div>
+
+</body>
+</html>

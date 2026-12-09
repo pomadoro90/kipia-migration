@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Миграция Oracle → PostgreSQL через ora2pg</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="cover">
+  <div>
+    <div class="badge">Методическое пособие · 03</div>
+    <div class="kicker">Маршрут Oracle</div>
+    <h1>Oracle 23ai → PostgreSQL 18 через ora2pg</h1>
+    <p class="subtitle">Оценка, экспорт DDL и кода, прямой COPY в выверенную
+    схему; перенос PL/SQL-пакета, триггеров, секций и LOB</p>
+  </div>
+  <div class="cover-art">
+    <b>Что переносится:</b><br><br>
+    схема <code>KIPIA</code> → база <code>kipia_oracle</code>, схема <code>kipia</code><br>
+    NUMBER / VARCHAR2 / DATE / TIMESTAMP / INTERVAL / CLOB / BLOB / XMLTYPE<br>
+    пакет <code>PKG_MAINTENANCE</code> → схема <code>pkg_maintenance</code><br>
+    INTERVAL-секции → декларативные секции PostgreSQL
+  </div>
+  <div class="meta">Версия проекта 2.7 · подготовка к защите · 2026</div>
+</div>
+
+<h2>Содержание</h2>
+<div class="toc">
+  <div>1. Особенности источника</div>
+  <div>2. Что такое ora2pg</div>
+  <div>3. Конфигурация проекта</div>
+  <div>4. Три режима запуска</div>
+  <div>5. Перенос данных: прямой COPY</div>
+  <div>6. Почему part_category идёт мимо ora2pg</div>
+  <div>7. PL/SQL → PL/pgSQL</div>
+  <div>8. Ловушки Oracle</div>
+  <div>9. Проверка результата</div>
+</div>
+
+<h2>1. Особенности источника</h2>
+
+<p>Oracle-схема <code>KIPIA</code> — самая «непохожая» на PostgreSQL из трёх
+источников. В ней намеренно использованы конструкции, которые требуют
+осмысленного перевода, а не механической замены типов.</p>
+
+<table>
+<tr><th>Что</th><th>В Oracle</th><th>Почему важно при миграции</th></tr>
+<tr><td>Ключи «по-старому»</td>
+    <td><code>seq_org_unit</code> + триггер <code>trg_org_unit_bi</code></td>
+    <td>в PostgreSQL это identity-столбец; триггер не нужен</td></tr>
+<tr><td>Пакет</td><td><code>PKG_MAINTENANCE</code> с переменной состояния</td>
+    <td>в PostgreSQL пакетов нет: схема + параметр сессии</td></tr>
+<tr><td>Автономная транзакция</td>
+    <td><code>PRAGMA AUTONOMOUS_TRANSACTION</code></td>
+    <td>в PostgreSQL — отдельное соединение через <code>dblink</code></td></tr>
+<tr><td>Секции</td><td><code>INTERVAL</code> по месяцам</td>
+    <td>PostgreSQL не создаёт секции автоматически; нужна функция</td></tr>
+<tr><td><code>DATE</code></td><td>дата <b>и время</b></td>
+    <td>нельзя слепо менять на <code>date</code>: потеряется время</td></tr>
+<tr><td><code>CLOB ... IS JSON</code></td><td>текст с проверкой</td>
+    <td>в PostgreSQL — <code>jsonb</code></td></tr>
+<tr><td><code>XMLTYPE</code></td><td>собственный тип</td>
+    <td>в PostgreSQL — <code>xml</code></td></tr>
+<tr><td>Иерархия</td><td>путь <code>/1/2/</code></td>
+    <td>в PostgreSQL — <code>ltree</code></td></tr>
+<tr><td>Синоним</td><td><code>SYNONYM meas</code></td>
+    <td>в PostgreSQL — представление</td></tr>
+</table>
+
+<h3>Модель и объём</h3>
+<p>41 таблица, из них 39 с данными. Самая большая —
+<code>MEASUREMENT</code>: около 10 млн строк при шаге 24 минуты. Именно она
+определяет время переноса; мелкие справочники почти не влияют на итог.</p>
+
+<h2>2. Что такое ora2pg</h2>
+
+<p><b>ora2pg</b> — свободная утилита на Perl для миграции Oracle → PostgreSQL.
+Она подключается к Oracle через DBI и <code>DBD::Oracle</code>, читает словарь
+данных и либо генерирует SQL-файлы, либо переносит данные напрямую в
+PostgreSQL.</p>
+
+<div class="kv">
+  <b>Язык</b><span>Perl + DBI</span>
+  <b>Драйвер Oracle</b><span><code>DBD::Oracle</code> + Oracle Instant Client</span>
+  <b>Цель</b><span>PostgreSQL через <code>DBD::Pg</code></span>
+  <b>Режимы</b><span><code>SHOW_REPORT</code>, <code>TABLE</code>, <code>COPY</code> и др.</span>
+</div>
+
+<h3>Две роли в проекте</h3>
+<ol>
+  <li><b>Оценка и черновой экспорт.</b> <code>SHOW_REPORT --estimate_cost</code>
+      показывает число объектов, объём и «стоимость» миграции в человеко-днях.
+      Экспорт <code>TABLE / PACKAGE / TRIGGER / VIEW / ...</code> даёт черновик,
+      который сравнивается с выверенной схемой <code>target/postgresql</code>.</li>
+  <li><b>Перенос данных.</b> <code>COPY</code> пишет строки прямо в целевые
+      таблицы <code>kipia</code>. Схема и код к этому моменту уже созданы
+      нашими скриптами.</li>
+</ol>
+
+<div class="note">
+<b>Почему не используем автоконвертацию кода «вслепую»?</b> ora2pg умеет
+<code>PLSQL_PGSQL 1</code>, но результат всё равно требует ревью: пакеты,
+автономные транзакции, <code>CONNECT BY</code>, <code>KEEP DENSE_RANK</code> и
+<code>MERGE</code> переводятся по-разному. В проекте автоконвертация — черновик
+для сравнения, а итоговый код написан и протестирован вручную.
+</div>
+
+<h2>3. Конфигурация проекта</h2>
+
+<p><code>migration/oracle/ora2pg.conf</code> — шаблон с переменными
+<code>${...}</code>. <code>run_ora2pg.sh</code> подставляет их через
+<code>envsubst</code> и создаёт <code>out/ora2pg.runtime.conf</code>.</p>
+
+<h3>Подключение к Oracle</h3>
+<pre><code>ORACLE_DSN   dbi:Oracle:host=${ORA_HOST};service_name=${ORA_SERVICE};port=${ORA_PORT}
+ORACLE_USER  ${ORA_USER}
+ORACLE_PWD   ${ORA_PASSWORD}
+SCHEMA       KIPIA
+USER_GRANTS  1
+NLS_LANG     AMERICAN_AMERICA.AL32UTF8
+ORA_INITIAL_COMMAND ALTER SESSION SET TIME_ZONE = '+00:00'</code></pre>
+
+<p><code>SCHEMA KIPIA</code> ограничивает обход одной схемой.
+<code>USER_GRANTS 1</code> добавляет гранты. <code>NLS_LANG</code> фиксирует
+кодировку и десятичную точку, чтобы результат не зависел от локали машины.
+<code>ORA_INITIAL_COMMAND</code> переводит сессию в UTC: телеметрия хранится в
+UTC, и при переносе моменты не должны сдвигаться.</p>
+
+<h3>Подключение к PostgreSQL</h3>
+<pre><code>PG_DSN         dbi:Pg:dbname=${PG_DB};host=${PG_HOST};port=${PG_PORT}
+PG_USER        ${PG_USER}
+PG_PWD         ${PG_PASSWORD}
+PG_VERSION     17
+EXPORT_SCHEMA  1
+PG_SCHEMA      kipia
+CREATE_SCHEMA  0
+PG_INITIAL_COMMAND SET timezone = 'UTC'</code></pre>
+
+<p><code>CREATE_SCHEMA 0</code> — важное решение: схему создаём мы, а не
+ora2pg. Иначе он создал бы свои таблицы с другим набором типов и ограничений.
+<code>PG_INITIAL_COMMAND</code> выставляет UTC, чтобы текстовые timestamp
+попадали в <code>timestamptz</code> без сдвига.</p>
+
+<p><code>PG_VERSION 17</code> — консервативное значение: оно влияет только на
+генерацию DDL и оценку, а данные переносятся в готовую схему. Для <code>COPY</code>
+версия не важна; после обновления ora2pg значение можно поднять до 18.</p>
+
+<h3>Типы</h3>
+<pre><code>PG_INTEGER_TYPE  1
+DATA_TYPE        DATE:timestamp(0),BINARY_DOUBLE:double precision,
+                 CLOB:text,BLOB:bytea,XMLTYPE:xml
+MODIFY_TYPE      FACILITY:COMMISSIONED_ON:date,
+                 MEASUREMENT:MEASURED_AT:timestamptz(0),
+                 EMPLOYEE:EMPLOYEE_ID:uuid, ...
+REPLACE_AS_BOOLEAN MAINT_TASK:DONE_FLAG EMPLOYEE:IS_ACTIVE</code></pre>
+
+<p><code>DATA_TYPE</code> задаёт глобальные правила, <code>MODIFY_TYPE</code> —
+точечные исключения. Например, <code>DATE</code> по умолчанию становится
+<code>timestamp(0)</code>, потому что Oracle <code>DATE</code> хранит время. Но
+там, где precheck доказал, что время всегда <code>00:00:00</code>
+(<code>COMMISSIONED_ON</code>, <code>INSTALLED_ON</code>,
+<code>CALIBRATED_ON</code>), ставится <code>date</code>.</p>
+
+<h3>Данные</h3>
+<pre><code>TRUNCATE_TABLE   0
+DISABLE_TRIGGERS 0
+DROP_FKEY        0
+DEFER_FKEY       0
+DATA_LIMIT       20000
+JOBS             4
+EXCLUDE          ERROR_LOG STOCK_AUDIT MV_SENSOR_DAILY STG_.*</code></pre>
+
+<ul>
+  <li><code>TRUNCATE_TABLE 0</code> — очисткой управляет оркестратор, а не
+      ora2pg; так проще повторять замер.</li>
+  <li><code>DISABLE_TRIGGERS 0</code> — триггеры выключает
+      <code>migr.set_triggers</code>, потому что это работает и для секций.</li>
+  <li><code>DEFER_FKEY 0</code> — несовместим с прямой записью
+      (<code>FATAL: DEFER_FKEY can not be used with direct import</code>), а
+      <code>DROP_FKEY</code> удалил бы выверенные ограничения.</li>
+  <li><code>EXCLUDE</code> — журналы <code>ERROR_LOG</code> и
+      <code>STOCK_AUDIT</code> пусты и заполняются кодом; материализованное
+      представление пересоздаётся в PostgreSQL.</li>
+</ul>
+
+<h2>4. Три режима запуска</h2>
+
+<h3><code>./run_ora2pg.sh assess</code></h3>
+<p>Перекомпилирует схему, запускает <code>SHOW_VERSION</code>,
+<code>SHOW_REPORT --estimate_cost</code>, HTML-версию отчёта и
+<code>SHOW_COLUMN</code>. Для <code>SHOW_REPORT</code> фильтры
+<code>EXCLUDE</code>/<code>ALLOW</code> отключаются: утилита не принимает их в
+этом режиме.</p>
+
+<p>Что смотреть в отчёте:</p>
+<ul>
+  <li>число объектов и объём схемы;</li>
+  <li>оценку «cost» в человеко-днях и уровень сложности A/B/C;</li>
+  <li>сопоставление типов столбцов — где ora2pg выбрал бы не тот тип.</li>
+</ul>
+
+<h3><code>./run_ora2pg.sh export</code></h3>
+<p>Экспортирует <code>TABLE</code>, <code>SEQUENCE</code>, <code>VIEW</code>,
+<code>MVIEW</code>, <code>TRIGGER</code>, <code>PACKAGE</code>,
+<code>PROCEDURE</code>, <code>FUNCTION</code>, <code>SYNONYM</code>,
+<code>PARTITION</code> в <code>out/*.sql</code>. Это <b>черновик для ревью</b>,
+а не то, что применяется к базе.</p>
+
+<h3><code>./run_ora2pg.sh data</code></h3>
+<p>Запускает <code>ora2pg -t COPY -j 4</code>. Перед этим:</p>
+<ul>
+  <li>в конфиг добавляется <code>DISABLE_PARTITION 1</code> — данные
+      <code>MEASUREMENT</code> пишутся в родительскую таблицу, иначе ora2pg
+      ищет в PostgreSQL секции с именами Oracle (<code>SYS_P...</code>);</li>
+  <li><code>MODIFY_STRUCT EMPLOYEE(...)</code> исключает виртуальный
+      <code>FULL_NAME</code> из переноса;</li>
+  <li><code>EXCLUDE ... PART_CATEGORY</code> — категории переносит
+      <code>uniload.py</code>.</li>
+</ul>
+
+<h2>5. Перенос данных: прямой COPY</h2>
+
+<p>В отличие от pgloader, ora2pg не создаёт staging-схему. Он читает Oracle и
+пишет в PostgreSQL через <code>COPY</code> в уже существующие таблицы. Это
+быстрее, но требует, чтобы целевая схема точно совпадала по именам и типам.</p>
+
+<div class="flow">
+  <div class="box"><b>Oracle</b><br><code>SELECT</code> из KIPIA</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>ora2pg</b><br>4 параллельных задания</div>
+  <div class="arrow">→</div>
+  <div class="box"><b>PostgreSQL</b><br><code>COPY kipia.*</code></div>
+</div>
+
+<p><code>-j 4</code> означает четыре параллельных задания. Поэтому сумма
+времён по таблицам в журнале может быть больше общего времени: таблицы
+копируются одновременно. В отчёте это отмечено отдельно.</p>
+
+<div class="warn">
+<b>Почему нельзя просто включить <code>DISABLE_TRIGGERS 1</code>?</b> Триггер
+тревог на <code>MEASUREMENT</code> при повторной загрузке создал бы тревоги
+заново. Но ora2pg не умеет выключать триггеры на секциях так, как это делает
+<code>migr.set_triggers</code>. Поэтому триггеры выключены на уровне
+оркестратора, а не утилиты.
+</div>
+
+<h2>6. Почему part_category идёт мимо ora2pg</h2>
+
+<p>В Oracle иерархия категорий хранится как строка <code>'/1/2/'</code>. В
+PostgreSQL целевой столбец — <code>ltree</code>, который принимает
+<code>'1.2'</code>, а не <code>'/1/2/'</code>. ora2pg может привести тип, но
+не преобразует значение. Поэтому после основного COPY выполняется:</p>
+
+<pre><code>python3 migration/uniload.py --source oracle \
+    --tables part_category --method ora2pg --bench logs/bench_tables.csv</code></pre>
+
+<p><code>uniload.py</code> читает 16 строк, преобразует путь
+<code>/1/2/</code> → <code>1.2</code> и пишет их в
+<code>kipia.part_category</code>. Это маленькая, но показательная таблица:
+именно на ней видно, что «штатная утилита» не обязана уметь всё.</p>
+
+<h2>7. PL/SQL → PL/pgSQL</h2>
+
+<p>Хранимый код перенесён вручную в <code>target/postgresql/03_code.sql</code>.
+Соответствие объектов:</p>
+
+<table>
+<tr><th>Oracle</th><th>PostgreSQL</th></tr>
+<tr><td><code>seq + trg_*_bi</code></td><td>identity-столбец, триггер не нужен</td></tr>
+<tr><td><code>trg_sensor_subtype</code></td><td><code>kipia.trg_sensor_subtype</code></td></tr>
+<tr><td><code>trg_measurement_alarm</code></td><td><code>kipia.trg_measurement_alarm</code></td></tr>
+<tr><td><code>PACKAGE pkg_maintenance</code></td><td>схема <code>pkg_maintenance</code></td></tr>
+<tr><td><code>g_last_order_id</code></td><td>параметр сессии <code>set_config</code></td></tr>
+<tr><td><code>AUTONOMOUS_TRANSACTION</code></td><td><code>dblink</code></td></tr>
+<tr><td><code>SYS.ODCIVARCHAR2LIST</code></td><td><code>text[]</code></td></tr>
+<tr><td><code>CONNECT BY</code></td><td><code>WITH RECURSIVE</code></td></tr>
+<tr><td><code>KEEP DENSE_RANK LAST</code></td><td><code>DISTINCT ON</code></td></tr>
+<tr><td><code>MERGE</code></td><td><code>INSERT ... ON CONFLICT</code> / <code>MERGE</code></td></tr>
+<tr><td><code>REFCURSOR</code></td><td>функция <code>RETURNS TABLE</code></td></tr>
+<tr><td><code>SYNONYM</code></td><td>представление</td></tr>
+</table>
+
+<h3>Пакет: что именно изменилось</h3>
+
+<p>В Oracle пакет — это пространство имён плюс состояние сессии. В PostgreSQL
+пространство имён даёт схема, а состояние — пользовательский параметр сессии:</p>
+
+<pre><code>PERFORM set_config('pkg_maintenance.last_order_id', v_id::text, false);
+...
+SELECT nullif(current_setting('pkg_maintenance.last_order_id', true), '')::integer</code></pre>
+
+<p>Автономная запись в журнал заменена на <code>dblink_exec</code>: отдельное
+соединение фиксирует вставку независимо от отката вызывающей транзакции. Если
+запись не удалась, процедура выдаёт <code>WARNING</code>, но не ломает
+основную операцию.</p>
+
+<h3>Триггер отсутствий</h3>
+<p>В Oracle проверка пересечения периодов — триггер уровня оператора: строчный
+триггер не может читать изменяемую таблицу (<code>ORA-04091</code>). В
+PostgreSQL это декларативное ограничение:</p>
+
+<pre><code>CONSTRAINT ex_absence_no_overlap EXCLUDE USING gist (
+    employee_id WITH =,
+    tsrange(starts_at, ends_at) WITH &amp;&amp;
+)</code></pre>
+
+<p>Полуоткрытый диапазон <code>[starts_at, ends_at)</code> точно соответствует
+условию триггера <code>a.Start &lt; i.End AND i.Start &lt; a.End</code>.</p>
+
+<h2>8. Ловушки Oracle</h2>
+
+<h3>DATE — это не дата</h3>
+<p>Oracle <code>DATE</code> всегда содержит время. Если объявить в PostgreSQL
+<code>date</code> и сделать <code>::date</code>, время молча отбросится. В
+проекте сначала выполняется <code>10_precheck.sql</code>: он считает строки,
+где время не <code>00:00:00</code>. Только для столбцов с нулём разрешён
+<code>date</code>; остальные становятся <code>timestamp(0)</code>.</p>
+
+<h3>Пустая строка = NULL</h3>
+<p>В Oracle <code>''</code> — это <code>NULL</code>. В PostgreSQL это разные
+значения. Precheck ищет строки из одних пробелов и пустые строки, чтобы
+превращение не создало неожиданных «непустых» значений.</p>
+
+<h3>GUID строкой</h3>
+<p>В Oracle нет типа <code>uuid</code>: <code>EMPLOYEE_ID</code> —
+<code>VARCHAR2(36)</code> с CHECK по регулярному выражению и значением по
+умолчанию из <code>SYS_GUID()</code>. В PostgreSQL это <code>uuid</code>:
+формат проверяет сам тип, а сравнение идёт по 16 байтам, а не по строке.</p>
+
+<h3>Секции</h3>
+<p>Oracle <code>INTERVAL</code> создаёт секцию при вставке. PostgreSQL так не
+умеет: <code>migr.ensure_measurement_partitions('2025-01-01','2028-01-01')</code>
+создаёт 36 месячных секций, а <code>measurement_default</code> страхует данные
+вне диапазона. Precheck считает такие строки, чтобы они не попали в DEFAULT
+незаметно.</p>
+
+<h3>XMLTYPE и LOB</h3>
+<p>SQL*Loader не принимает SQL-выражения для XMLTYPE и LOB. Генератор
+использует обходной путь: XML грузится текстом, BLOB — через
+<code>STG_*_BLOB</code> и <code>TO_BLOB(HEXTORAW(...))</code>. При переносе
+ora2pg читает LOB с <code>LONGREADLEN 10485760</code>;
+<code>LONGTRUNCOK 0</code> запрещает молчаливое усечение.</p>
+
+<h3>Материализованное представление</h3>
+<p><code>MV_SENSOR_DAILY</code> в Oracle обновляется по требованию
+(<code>REFRESH COMPLETE ON DEMAND</code>). В PostgreSQL оно создаётся
+<code>WITH NO DATA</code>, а <code>migr.post_load()</code> делает
+<code>REFRESH MATERIALIZED VIEW</code>. Уникальный индекс позволяет при
+необходимости обновлять <code>CONCURRENTLY</code>.</p>
+
+<h2>9. Проверка результата</h2>
+
+<p>После переноса выполняются:</p>
+
+<ol>
+  <li><code>migr.post_load()</code> — identity, REFRESH MV, ANALYZE;</li>
+  <li><code>migr.check_foreign_keys()</code> — 0 «висячих» ссылок;</li>
+  <li><code>validate.py all --source oracle</code> — counts, checksums, keys;</li>
+  <li><code>90_smoke_tests.sql</code> — 37 тестов кода;</li>
+  <li><code>validate.py cross</code> — сравнение с двумя другими целями.</li>
+</ol>
+
+<div class="ok">
+<b>Что должно получиться.</b> 41 таблица, 39 таблиц с данными, 41/41 набор
+ключей, 0 расхождений по контрольным суммам, 0 «висячих» ссылок, 37/37
+дымовых тестов. Если Oracle-ветка запускается впервые, именно эти числа и
+являются доказательством корректности.
+</div>
+
+<h2>Коротко для защиты</h2>
+
+<div class="def">
+<p><b>Почему ora2pg, а не универсальная утилита?</b> Oracle слишком специфичен:
+пакеты, <code>CONNECT BY</code>, автономные транзакции, <code>XMLTYPE</code>.
+ora2pg знает словарь Oracle и умеет оценить объём работ, а не только скопировать
+таблицы.</p>
+<p><b>Почему данные пишутся напрямую, без staging?</b> Целевая схема уже
+создана и выверена; прямой <code>COPY</code> быстрее и не требует второго
+прохода. Staging нужен там, где утилита не умеет привести типы (MySQL, MS SQL),
+а Oracle-маршрут справляется с этим конфигурацией.</p>
+<p><b>Что самое рискованное?</b> <code>DATE</code> и LOB. Поэтому есть
+precheck на время в <code>DATE</code> и запрет усечения LOB.</p>
+</div>
+
+</body>
+</html>

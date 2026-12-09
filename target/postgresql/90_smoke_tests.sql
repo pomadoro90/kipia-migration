@@ -166,7 +166,7 @@ SELECT pg_temp.check('v_part_category_tree (ltree): у всех 12 подкат�
 SELECT pg_temp.check('v_employee_card: карточка есть у каждого сотрудника',
     (SELECT count(*) FROM kipia.v_employee_card) = (SELECT count(*) FROM kipia.employee));
 
--- 5. Код hr_stock ----------------------------------------------------------
+-- 5. Код персонала и склада ------------------------------------------------
 SELECT pg_temp.check('employee_age: 29.02.2000 -> 28.02.2026 = 25 полных лет',
     kipia.employee_age('2000-02-29', '2026-02-28') = 25);
 SELECT pg_temp.check('stock_report: только позиции ниже минимума, по убыванию дефицита',

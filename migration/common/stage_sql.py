@@ -69,20 +69,13 @@ def cast(c: C, x: str, dialect: str) -> str:
 
 def select_from_stage(t: T, dialect: str, src: str) -> str:
     cols = ", ".join(c.name for c in t.cols)
-    exprs = []
-    for c in t.cols:
-        x = stage_col(c, dialect)
-        if dialect == "mssql" and t.name == "part_category" and c.name == "category_node":
-            x = "nodepath"                        # hierarchyid выгружен текстом через представление
-        exprs.append(cast(c, x, dialect))
+    exprs = [cast(c, stage_col(c, dialect), dialect) for c in t.cols]
     return (f"INSERT INTO {t.pg_name} ({cols}) OVERRIDING SYSTEM VALUE\n"
             f"SELECT {', '.join(exprs)}\n  FROM {src}")
 
 
 def stage_table(t: T, dialect: str, schema: str) -> str:
-    if dialect == "mssql":
-        return f"{schema}.vpartcategoryexport" if t.name == "part_category" else f"{schema}.{t.ms.lower()}"
-    return f"{schema}.{t.name}"
+    return f"{schema}.{t.ms.lower()}" if dialect == "mssql" else f"{schema}.{t.name}"
 
 
 def script(dialect: str) -> str:
@@ -97,8 +90,9 @@ def script(dialect: str) -> str:
            "\\timing on"]
     for t in DATA_TABLES:
         if dialect == "mssql" and t.name in ("part_category", "facility"):
-            # hierarchyid pgloader не читает: категории переносит единый загрузчик
-            # (uniload.py --tables part_category) прямо в kipia
+            # part_category: hierarchyid pgloader не читает;
+            # facility: decimal(9,6) pgloader читает с потерей точности.
+            # Обе таблицы переносит uniload.py прямо в kipia.
             continue
         out.append(f"\\echo == {t.pg_name}")
         out.append(select_from_stage(t, dialect, stage_table(t, dialect, schema)) + ";")

@@ -1,7 +1,7 @@
 -- =====================================================================
---  Служебная схема migr (создаётся в каждой из трёх целевых баз): функции, которые используются при миграции
---  данных (перенос из текстовой staging-таблицы в целевую с приведением
---  типов, проверки «без потерь», пост-обработка последовательностей).
+--  Служебная схема migr (в каждой из трёх целевых баз): строгие приведения
+--  типов, секции measurement, пост-обработка, проверка FK и служебные
+--  процедуры для повторного переноса.
 -- =====================================================================
 \set ON_ERROR_STOP on
 
@@ -27,50 +27,6 @@ CREATE OR REPLACE FUNCTION migr.hierarchyid_to_ltree(v text)
 RETURNS ltree
 LANGUAGE sql IMMUTABLE STRICT AS
 $$ SELECT text2ltree(translate(btrim(v, '/'), '/', '.')) $$;
-
--- Перенос строк из staging-таблицы (все столбцы text) в целевую.
--- Столбцы сопоставляются по имени, тип берётся из каталога целевой таблицы.
-CREATE OR REPLACE FUNCTION migr.insert_from_text_stage(p_target regclass, p_stage regclass)
-RETURNS bigint
-LANGUAGE plpgsql AS
-$$
-DECLARE
-    v_cols  text;
-    v_exprs text;
-    v_n     bigint;
-BEGIN
-    SELECT string_agg(quote_ident(t.attname), ', ' ORDER BY s.attnum),
-           string_agg(
-               CASE
-                   WHEN format_type(t.atttypid, NULL) = 'date'
-                        THEN format('migr.to_date_strict(%I)', t.attname)
-                   WHEN format_type(t.atttypid, NULL) = 'ltree'
-                        THEN format('migr.hierarchyid_to_ltree(%I)', t.attname)
-                   -- Строки не приводим явно: явный ::varchar(12) или ::char в PostgreSQL
-                   -- МОЛЧА обрезает значение, а присваивание text -> varchar(12) при
-                   -- переполнении выдаёт ошибку. Нужна ошибка, а не потеря данных.
-                   WHEN t.atttypid IN ('text'::regtype, 'varchar'::regtype, 'bpchar'::regtype)
-                        THEN quote_ident(t.attname)
-                   -- Остальные типы — к базовому типу без модификатора
-                   ELSE format('%I::%s', t.attname, format_type(t.atttypid, NULL))
-               END, ', ' ORDER BY s.attnum)
-      INTO v_cols, v_exprs
-      FROM pg_attribute s
-      JOIN pg_attribute t
-        ON t.attrelid = p_target AND t.attname = s.attname AND NOT t.attisdropped
-     WHERE s.attrelid = p_stage AND s.attnum > 0 AND NOT s.attisdropped;
-
-    IF v_cols IS NULL THEN
-        RAISE EXCEPTION 'Нет общих столбцов у % и %', p_target, p_stage;
-    END IF;
-
-    EXECUTE format('INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE SELECT %s FROM %s',
-                   p_target, v_cols, v_exprs, p_stage);
-    GET DIAGNOSTICS v_n = ROW_COUNT;
-    RAISE NOTICE '% <- % строк', p_target, v_n;
-    RETURN v_n;
-END;
-$$;
 
 -- Секции measurement по месяцам на заданный период
 CREATE OR REPLACE FUNCTION migr.ensure_measurement_partitions(p_from date, p_to date)

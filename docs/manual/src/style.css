@@ -1,0 +1,300 @@
+@page {
+  size: A4;
+  margin: 17mm 15mm 19mm 15mm;
+}
+
+:root {
+  --ink: #1d2733;
+  --muted: #5b6775;
+  --line: #d8dee6;
+  --accent: #0b5cad;
+  --accent-soft: #eaf2fb;
+  --warn: #9a4b00;
+  --warn-soft: #fff4e5;
+  --ok: #1f6b3a;
+  --ok-soft: #edf7f0;
+  --code: #f5f7fa;
+}
+
+* { box-sizing: border-box; }
+
+html { font-size: 10.6pt; }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  font-family: "PT Serif", Georgia, "Times New Roman", serif;
+  line-height: 1.48;
+  text-align: justify;
+  hyphens: auto;
+}
+
+h1, h2, h3, h4, .sans {
+  font-family: "Segoe UI", Arial, Helvetica, sans-serif;
+  text-align: left;
+  hyphens: none;
+  color: var(--ink);
+}
+
+h1 {
+  font-size: 24pt;
+  line-height: 1.15;
+  margin: 0 0 6mm;
+  color: var(--accent);
+}
+
+h2 {
+  font-size: 15pt;
+  margin: 9mm 0 4mm;
+  padding-bottom: 2mm;
+  border-bottom: 1.2pt solid var(--accent);
+  page-break-before: auto;
+  page-break-after: avoid;
+}
+
+/* Первый раздел после содержания всегда начинается с новой страницы */
+.toc + h2 { page-break-before: always; }
+
+h2.nobreak { page-break-before: auto; }
+
+h3 {
+  font-size: 12pt;
+  margin: 6mm 0 2mm;
+  color: #123c66;
+}
+
+h4 {
+  font-size: 10.8pt;
+  margin: 4mm 0 1.5mm;
+}
+
+p { margin: 0 0 3mm; }
+
+ul, ol { margin: 0 0 3mm 5mm; padding: 0; }
+li { margin: 0 0 1.2mm; }
+
+a { color: var(--accent); text-decoration: none; }
+
+strong { color: #0f1a26; }
+
+code, kbd, pre {
+  font-family: Consolas, "Cascadia Mono", "Courier New", monospace;
+  font-size: 8.6pt;
+}
+
+code {
+  background: var(--code);
+  border: 0.4pt solid var(--line);
+  border-radius: 2px;
+  padding: 0 1.2mm;
+  white-space: nowrap;
+}
+
+pre {
+  background: var(--code);
+  border: 0.5pt solid var(--line);
+  border-left: 2.5pt solid var(--accent);
+  border-radius: 3px;
+  padding: 2.5mm 3mm;
+  margin: 2mm 0 3.5mm;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+  line-height: 1.35;
+  page-break-inside: avoid;
+}
+
+pre code { background: none; border: 0; padding: 0; white-space: inherit; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 2mm 0 4mm;
+  font-size: 8.9pt;
+  page-break-inside: avoid;
+}
+
+th, td {
+  border: 0.5pt solid var(--line);
+  padding: 1.5mm 2mm;
+  vertical-align: top;
+  text-align: left;
+}
+
+th {
+  background: var(--accent-soft);
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 8.7pt;
+}
+
+tr:nth-child(even) td { background: #fbfcfe; }
+
+.note, .warn, .ok, .def {
+  border: 0.5pt solid var(--line);
+  border-left: 3pt solid var(--accent);
+  background: var(--accent-soft);
+  padding: 2.5mm 3mm;
+  margin: 2mm 0 4mm;
+  page-break-inside: avoid;
+}
+
+.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+.ok { border-left-color: var(--ok); background: var(--ok-soft); }
+.def { border-left-color: #6b4fa0; background: #f5f1fb; }
+
+.note p:last-child, .warn p:last-child, .ok p:last-child, .def p:last-child { margin-bottom: 0; }
+
+.cover {
+  min-height: 245mm;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  page-break-after: always;
+}
+
+.cover .kicker {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 9pt;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.cover h1 { font-size: 30pt; margin-top: 8mm; }
+
+.cover .subtitle {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 13pt;
+  color: var(--muted);
+  line-height: 1.35;
+  margin-top: 3mm;
+}
+
+.cover .meta {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 9.5pt;
+  color: var(--muted);
+  border-top: 0.8pt solid var(--line);
+  padding-top: 4mm;
+}
+
+.cover .badge {
+  display: inline-block;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 8.5pt;
+  color: var(--accent);
+  border: 0.8pt solid var(--accent);
+  border-radius: 20px;
+  padding: 1mm 3mm;
+  margin-bottom: 4mm;
+}
+
+.toc {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 9.6pt;
+  columns: 1;
+  margin: 3mm 0 5mm;
+}
+
+.toc div {
+  border-bottom: 0.4pt dotted var(--line);
+  padding: 1.2mm 0;
+}
+
+.toc span { color: var(--muted); }
+
+.small { font-size: 8.6pt; color: var(--muted); }
+.center { text-align: center; }
+.mono { font-family: Consolas, monospace; }
+
+.two-col {
+  columns: 2;
+  column-gap: 7mm;
+}
+
+.two-col h3, .two-col h4 { break-after: avoid; }
+
+.kv {
+  display: grid;
+  grid-template-columns: 38mm 1fr;
+  gap: 1.2mm 3mm;
+  font-size: 9.4pt;
+  margin: 2mm 0 4mm;
+}
+
+.kv b { font-family: "Segoe UI", Arial, sans-serif; }
+
+.q {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-weight: 600;
+  color: #123c66;
+  margin: 3.5mm 0 1.2mm;
+  page-break-after: avoid;
+}
+
+.a { margin: 0 0 2.5mm; }
+
+.page-footer {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: -12mm;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 7.5pt;
+  color: #8a95a3;
+  border-top: 0.4pt solid var(--line);
+  padding-top: 1.5mm;
+}
+
+.page-footer .right { float: right; }
+
+.chapter-num {
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 9pt;
+  color: var(--accent);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin-bottom: 1mm;
+}
+
+hr { border: 0; border-top: 0.5pt solid var(--line); margin: 5mm 0; }
+
+.checklist { list-style: none; margin-left: 0; }
+.checklist li { padding-left: 6mm; text-indent: -6mm; }
+.checklist li::before { content: "☐  "; color: var(--accent); font-family: Arial, sans-serif; }
+
+.cover-art {
+  border: 0.8pt solid var(--line);
+  background: linear-gradient(135deg, #f3f7fc 0%, #ffffff 55%, #eef4fb 100%);
+  border-radius: 4px;
+  padding: 6mm;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 9.2pt;
+  color: #33475c;
+}
+
+.flow {
+  display: grid;
+  grid-template-columns: 1fr 12mm 1fr 12mm 1fr;
+  align-items: center;
+  gap: 2mm;
+  margin: 3mm 0 4mm;
+}
+
+.flow .box {
+  border: 0.7pt solid #9fc0e2;
+  background: #f4f8fd;
+  border-radius: 3px;
+  padding: 3mm;
+  text-align: center;
+  font-family: "Segoe UI", Arial, sans-serif;
+  font-size: 8.8pt;
+}
+
+.flow .arrow {
+  text-align: center;
+  color: var(--accent);
+  font-size: 14pt;
+}
+
+.tight li { margin-bottom: 0.5mm; }

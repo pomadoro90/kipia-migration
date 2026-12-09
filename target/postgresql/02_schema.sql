@@ -452,10 +452,6 @@ CREATE TABLE purchase_order_line (
     CONSTRAINT uq_po_line_part UNIQUE (purchase_order_id, part_id)
 );
 
--- МИГР: CLUSTERED-индекс по табельному номеру в PostgreSQL не поддерживается
---       постоянно; разовая физическая перестановка — командой CLUSTER.
--- CLUSTER employee USING uq_employee_personnel_no;
-
 -- ---------------------------------------------------------------------
 -- 8. Индексы
 -- ---------------------------------------------------------------------

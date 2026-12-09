@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Целевая схема PostgreSQL</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div class="cover">
+  <div>
+    <div class="badge">Методическое пособие · 06</div>
+    <div class="kicker">Целевая база</div>
+    <h1>Целевая схема PostgreSQL 18</h1>
+    <p class="subtitle">Одинаковые DDL и код в трёх базах: типы, ограничения,
+    секции, представления, пакет обслуживания и дымовые тесты</p>
+  </div>
+  <div class="cover-art">
+    <b>Пять файлов цели:</b><br><br>
+    <code>00_database.sql</code> — база, расширения, коллация<br>
+    <code>01_migr_utils.sql</code> — служебная схема <code>migr</code><br>
+    <code>02_schema.sql</code> — 41 таблица<br>
+    <code>03_code.sql</code> — триггеры, функции, представления<br>
+    <code>90_smoke_tests.sql</code> — 37 проверок
+  </div>
+  <div class="meta">Версия проекта 2.7 · подготовка к защите · 2026</div>
+</div>
+
+<h2>Содержание</h2>
+<div class="toc">
+  <div>1. Зачем одна схема для трёх миграций</div>
+  <div>2. База, расширения и коллация</div>
+  <div>3. Таблицы и типы</div>
+  <div>4. Ограничения вместо кода</div>
+  <div>5. Секционирование measurement</div>
+  <div>6. Служебная схема migr</div>
+  <div>7. Хранимый код</div>
+  <div>8. Представления и материализованное представление</div>
+  <div>9. Дымовые тесты</div>
+  <div>10. Что бы изменилось в реальном проекте</div>
+</div>
+
+<h2>1. Зачем одна схема для трёх миграций</h2>
+
+<p>Все три целевые базы — <code>kipia_oracle</code>, <code>kipia_mysql</code>,
+<code>kipia_mssql</code> — создаются одним и тем же набором скриптов
+<code>target/postgresql/00..03</code>. Это принципиальное решение:</p>
+
+<ul>
+  <li>сравнение скорости идёт при одинаковых индексах, ограничениях и типах;</li>
+  <li>любое расхождение в данных — это расхождение миграции, а не схемы;</li>
+  <li>тесты и валидатор пишутся один раз и работают для всех трёх баз;</li>
+  <li><code>validate.py cross</code> может сравнивать три базы построчно.</li>
+</ul>
+
+<div class="def">
+<b>Формулировка для защиты.</b> «Цель — не «похожая» база, а буквально одна и
+та же схема. Иначе сравнивать скорость бессмысленно: более удобная цель могла
+бы дать выигрыш в скорости, не имеющий отношения к источнику».
+</div>
+
+<h2>2. База, расширения и коллация</h2>
+
+<p><code>00_database.sql</code> принимает параметр <code>db</code> и создаёт
+базу с ICU-локалью <code>ru-RU</code>:</p>
+
+<pre><code>DROP DATABASE IF EXISTS :"db" WITH (FORCE);
+CREATE DATABASE :"db"
+    ENCODING 'UTF8'
+    LOCALE_PROVIDER icu
+    ICU_LOCALE 'ru-RU'
+    LOCALE 'C.UTF-8'
+    TEMPLATE template0;
+
+\connect :"db"
+
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+CREATE EXTENSION IF NOT EXISTS ltree;
+CREATE EXTENSION IF NOT EXISTS dblink;
+
+CREATE COLLATION IF NOT EXISTS ci (
+    provider = icu,
+    locale = 'und-u-ks-level2',
+    deterministic = false
+);</code></pre>
+
+<table>
+<tr><th>Расширение</th><th>Зачем</th></tr>
+<tr><td><code>btree_gist</code></td><td><code>EXCLUDE</code> по <code>uuid</code> + диапазону дат</td></tr>
+<tr><td><code>ltree</code></td><td>иерархия категорий вместо hierarchyid / пути</td></tr>
+<tr><td><code>dblink</code></td><td>эмуляция автономной транзакции для журнала ошибок</td></tr>
+</table>
+
+<h3>Коллация <code>ci</code></h3>
+<p><code>und-u-ks-level2</code> — недетерминированная ICU-коллация: сравнение
+без учёта регистра, но с учётом диакритики. Это соответствует
+<code>Cyrillic_General_CI_AS</code> в SQL Server и
+<code>utf8mb4_0900_as_ci</code> в MySQL. В PostgreSQL 18 с такой коллацией
+работает и <code>LIKE</code>, поэтому проверка e-mail остаётся
+регистронезависимой.</p>
+
+<p>База получает <code>search_path = kipia, public</code> и
+<code>timezone = 'Europe/Moscow'</code>. При этом загрузка данных идёт с
+<code>SET timezone = 'UTC'</code>: локальная зона нужна для удобства
+пользователя, а не для хранения моментов.</p>
+
+<h2>3. Таблицы и типы</h2>
+
+<p><code>02_schema.sql</code> создаёт 41 таблицу. Типы выбраны не «похожие», а
+те, которые сохраняют смысл и ограничения.</p>
+
+<table>
+<tr><th>Источник</th><th>PostgreSQL</th><th>Почему</th></tr>
+<tr><td><code>NUMBER(p,0)</code></td><td><code>integer</code>/<code>smallint</code>/<code>bigint</code></td>
+    <td>точное целое, без <code>numeric</code> overhead</td></tr>
+<tr><td><code>NUMBER(p,s)</code></td><td><code>numeric(p,s)</code></td><td>точное десятичное</td></tr>
+<tr><td><code>BINARY_DOUBLE</code>, <code>double</code>, <code>float</code></td>
+    <td><code>double precision</code></td><td>двоичное число</td></tr>
+<tr><td><code>VARCHAR2</code>, <code>nvarchar</code>, <code>varchar</code></td>
+    <td><code>varchar(n)</code>/<code>text</code></td><td>длина как ограничение, а не тип хранения</td></tr>
+<tr><td><code>CHAR(n)</code></td><td><code>char(n)</code></td><td>фиксированная длина, как в источнике</td></tr>
+<tr><td><code>NUMBER(1) CHECK</code>, <code>bit</code>, <code>TINYINT(1)</code></td>
+    <td><code>boolean</code></td><td>ровно два значения</td></tr>
+<tr><td><code>VARCHAR2(36)</code> + CHECK GUID</td><td><code>uuid</code></td>
+    <td>формат проверяет тип, сравнение по 16 байтам</td></tr>
+<tr><td><code>DATE</code> (без времени)</td><td><code>date</code></td>
+    <td>только после precheck, что время = 00:00:00</td></tr>
+<tr><td><code>DATE</code> (со временем), <code>datetime2(0)</code></td>
+    <td><code>timestamp(0)</code></td><td>локальное время</td></tr>
+<tr><td>UTC <code>TIMESTAMP</code>/<code>DATETIME</code></td>
+    <td><code>timestamptz(0)</code></td><td>момент времени, а не «строка без зоны»</td></tr>
+<tr><td><code>INTERVAL</code>, <code>TIME</code> (&gt;24 ч), минуты</td>
+    <td><code>interval</code></td><td>длительность, а не время суток</td></tr>
+<tr><td><code>CLOB IS JSON</code>, <code>JSON</code>, <code>nvarchar(max) ISJSON</code></td>
+    <td><code>jsonb</code></td><td>проверка формата и индексы</td></tr>
+<tr><td><code>XMLTYPE</code>, <code>xml</code></td><td><code>xml</code></td><td>тип документа</td></tr>
+<tr><td><code>BLOB</code>, <code>LONGBLOB</code>, <code>varbinary(max)</code></td>
+    <td><code>bytea</code></td><td>двоичные данные</td></tr>
+<tr><td><code>hierarchyid</code>, путь <code>/1/2/</code></td>
+    <td><code>ltree</code></td><td>иерархические запросы через <code>&lt;@</code> и <code>@&gt;</code></td></tr>
+</table>
+
+<h3>Identity</h3>
+<p>Вместо последовательностей и триггеров — <code>GENERATED BY DEFAULT AS
+IDENTITY</code>. <code>BY DEFAULT</code>, а не <code>ALWAYS</code>, потому что
+при миграции нужно явно вставлять исходные ключи. После загрузки
+<code>migr.post_load()</code> продолжает последовательность с <code>max + 1</code>.</p>
+
+<h3>Виртуальные столбцы</h3>
+<p><code>employee.full_name</code> и <code>maint_order.planned_end</code> —
+<code>GENERATED ... VIRTUAL</code>. Значение вычисляется при чтении и не
+хранится. Это производные атрибуты: они не создают избыточности и не требуют
+синхронизации.</p>
+
+<pre><code>full_name varchar(182) GENERATED ALWAYS AS
+    (last_name || ' ' || first_name || coalesce(' ' || middle_name, '')) VIRTUAL,
+
+planned_end timestamp(0) GENERATED ALWAYS AS
+    (planned_start + planned_duration) VIRTUAL</code></pre>
+
+<h3>UUID v7</h3>
+<p><code>employee_id uuid DEFAULT uuidv7()</code>. UUID v7 монотонно растёт,
+поэтому вставки не фрагментируют B-дерево так, как случайный v4. Это замена
+<code>NEWSEQUENTIALID()</code> в SQL Server и <code>SYS_GUID()</code> в Oracle.</p>
+
+<h2>4. Ограничения вместо кода</h2>
+
+<p>Часть правил, которые в источниках реализованы триггерами, в PostgreSQL
+выражена декларативно. Это лучше: ограничение работает при любом способе
+записи, включая массовую загрузку и параллельные транзакции.</p>
+
+<table>
+<tr><th>Правило</th><th>В источнике</th><th>В PostgreSQL</th></tr>
+<tr><td>Периоды отсутствия не пересекаются</td>
+    <td>триггер (Oracle — уровня оператора)</td>
+    <td><code>EXCLUDE USING gist (employee_id WITH =, tsrange(...) WITH &amp;&amp;)</code></td></tr>
+<tr><td>Ровно один LEAD на наряд</td>
+    <td>функциональный / фильтрованный уникальный индекс</td>
+    <td>частичный уникальный индекс <code>WHERE assignment_role = 'LEAD'</code></td></tr>
+<tr><td>Два корня с одинаковым именем</td>
+    <td>Oracle UNIQUE считает NULL равными</td>
+    <td><code>UNIQUE NULLS NOT DISTINCT (parent_id, unit_name)</code></td></tr>
+<tr><td>E-mail без учёта регистра</td>
+    <td>CI-коллация / функциональный индекс</td>
+    <td><code>UNIQUE (email)</code> с коллацией <code>ci</code></td></tr>
+<tr><td>Проверка GUID</td><td><code>CHECK REGEXP_LIKE</code></td><td>тип <code>uuid</code></td></tr>
+<tr><td>Проверка JSON</td><td><code>CHECK IS JSON</code></td><td>тип <code>jsonb</code></td></tr>
+<tr><td>Проверка страны</td><td><code>REGEXP_LIKE</code></td><td><code>CHECK (country_code ~ '^[A-Z]{2}$')</code></td></tr>
+</table>
+
+<h3>EXCLUDE: как это работает</h3>
+<p><code>tsrange(starts_at, ends_at)</code> — полуоткрытый диапазон
+<code>[starts_at, ends_at)</code>. Оператор <code>&amp;&amp;</code> проверяет
+пересечение. <code>btree_gist</code> нужен, чтобы в одном индексе совместить
+равенство по <code>uuid</code> и пересечение по диапазону.</p>
+
+<pre><code>CONSTRAINT ex_absence_no_overlap EXCLUDE USING gist (
+    employee_id WITH =,
+    tsrange(starts_at, ends_at) WITH &amp;&amp;
+)</code></pre>
+
+<p>Это ровно условие исходного триггера:
+<code>a.starts_at &lt; b.ends_at AND b.starts_at &lt; a.ends_at</code>.
+Тест вставляет пересекающийся период и ожидает SQLSTATE
+<code>23P01</code>.</p>
+
+<h2>5. Секционирование measurement</h2>
+
+<p><code>measurement</code> — самая большая таблица и естественный кандидат на
+секционирование по времени:</p>
+
+<pre><code>CREATE TABLE measurement (
+    sensor_id   integer        NOT NULL,
+    measured_at timestamptz(0) NOT NULL,
+    meas_value  double precision NOT NULL,
+    quality     char(1)        NOT NULL DEFAULT 'G',
+    CONSTRAINT pk_measurement PRIMARY KEY (sensor_id, measured_at)
+) PARTITION BY RANGE (measured_at);
+
+CREATE TABLE measurement_default PARTITION OF measurement DEFAULT;</code></pre>
+
+<p>Секции создаются функцией:</p>
+<pre><code>SELECT migr.ensure_measurement_partitions('2025-01-01', '2028-01-01');</code></pre>
+
+<p>36 месячных секций покрывают данные источника (2026 год), а
+<code>measurement_default</code> страхует всё, что выходит за диапазон.
+Precheck считает такие строки, чтобы они не попали в DEFAULT незаметно.</p>
+
+<div class="note">
+<b>Почему не <code>PARTITION BY</code> с автоматическим созданием?</b> В
+PostgreSQL 18 нет встроенного «создай секцию при вставке», как Oracle
+<code>INTERVAL</code>. Функция + DEFAULT — прозрачный и проверяемый вариант.
+В реальной эксплуатации секции обычно создаёт планировщик заранее.
+</div>
+
+<h3>Индексы</h3>
+<ul>
+  <li><code>BRIN</code> по <code>measured_at</code> — дешёвый индекс для
+      временного ряда;</li>
+  <li><code>GIN</code> по <code>spec_json jsonb_path_ops</code> — поиск по
+      характеристикам;</li>
+  <li><code>GiST</code> по <code>category_node</code> — иерархия ltree;</li>
+  <li>частичный индекс <code>ix_alarm_open</code> — только открытые тревоги.</li>
+</ul>
+
+<h2>6. Служебная схема migr</h2>
+
+<p><code>01_migr_utils.sql</code> создаёт функции и процедуры, которые не
+относятся к предметной области, но нужны миграции.</p>
+
+<table>
+<tr><th>Объект</th><th>Назначение</th></tr>
+<tr><td><code>migr.to_date_strict(text)</code></td>
+    <td>строгое приведение к <code>date</code>: если есть время — ошибка,
+        а не молчаливое усечение</td></tr>
+<tr><td><code>migr.hierarchyid_to_ltree(text)</code></td>
+    <td><code>/1/2/</code> → <code>1.2</code></td></tr>
+<tr><td><code>migr.ensure_measurement_partitions(date,date)</code></td>
+    <td>создать месячные секции</td></tr>
+<tr><td><code>migr.post_load()</code></td>
+    <td>identity → max+1, REFRESH MV, ANALYZE</td></tr>
+<tr><td><code>migr.check_foreign_keys()</code></td>
+    <td>найти «висячие» ссылки после загрузки с выключенными FK</td></tr>
+<tr><td><code>migr.set_triggers(schema,boolean)</code></td>
+    <td>включить/выключить все триггеры, включая FK</td></tr>
+<tr><td><code>migr.truncate_schema(schema)</code></td>
+    <td>очистить все таблицы перед повторным замером</td></tr>
+<tr><td><code>migr.table_stats(schema)</code></td>
+    <td>число строк и размер таблиц для отчёта</td></tr>
+</table>
+
+<h3>Почему FK проверяются отдельно</h3>
+<p>На время загрузки FK-триггеры выключены: иначе порядок таблиц был бы жёстко
+связан, а массовая загрузка замедлялась бы. После загрузки
+<code>check_foreign_keys()</code> обходит все FK из каталога и считает строки,
+для которых нет родителя. Ожидается 0.</p>
+
+<h2>7. Хранимый код</h2>
+
+<p><code>03_code.sql</code> переносит тот же набор правил и операций, что в
+трёх источниках, средствами PL/pgSQL.</p>
+
+<h3>Триггеры</h3>
+<ul>
+  <li><code>trg_sensor_subtype</code>, <code>trg_valve_subtype</code> —
+      проверка, что оборудование относится к нужной модели;</li>
+  <li><code>trg_measurement_alarm</code> — открытие/закрытие тревог по
+      уставкам;</li>
+  <li><code>trg_stock_audit_ins/upd/del</code> — аудит остатков через
+      переходные таблицы.</li>
+</ul>
+
+<h3>Пакет <code>pkg_maintenance</code></h3>
+<p>Вместо пакета — схема с функциями и процедурами:</p>
+<ul>
+  <li><code>create_order</code> — номер из ключа, работы из массива
+      <code>text[]</code>;</li>
+  <li><code>start_order</code>, <code>complete_task</code>,
+      <code>close_order</code> — жизненный цикл наряда;</li>
+  <li><code>set_status</code> — <code>INSERT ... ON CONFLICT</code>;</li>
+  <li><code>next_calibration_date</code>, <code>sensor_health</code> —
+      вычисляемые показатели;</li>
+  <li><code>log_error</code> — автономная запись через <code>dblink</code>;</li>
+  <li><code>last_order_id</code> — параметр сессии.</li>
+</ul>
+
+<h3>Приёмка заказа</h3>
+<p><code>receive_purchase_order</code> использует
+<code>MERGE ... RETURNING merge_action()</code> (PostgreSQL 17+). Это позволяет
+вернуть, сколько строк вставлено и сколько обновлено, — то, что в T-SQL
+делается через <code>OUTPUT $action</code>.</p>
+
+<h2>8. Представления и материализованное представление</h2>
+
+<table>
+<tr><th>Объект</th><th>Что показывает</th></tr>
+<tr><td><code>v_org_tree</code></td><td>иерархия подразделений через <code>WITH RECURSIVE</code></td></tr>
+<tr><td><code>v_equipment_current</code></td><td>текущий статус оборудования</td></tr>
+<tr><td><code>v_calibration_due</code></td><td>дата следующей поверки и состояние</td></tr>
+<tr><td><code>mv_sensor_daily</code></td><td>суточная статистика измерений (materialized view)</td></tr>
+<tr><td><code>meas</code></td><td>замена синонима</td></tr>
+<tr><td><code>v_supply</code></td><td>восстановление тернарного отношения 5НФ</td></tr>
+<tr><td><code>v_employee_card</code></td><td>карточка сотрудника: телефоны, последний допуск</td></tr>
+<tr><td><code>v_purchase_order_total</code></td><td>сумма заказа</td></tr>
+<tr><td><code>v_part_category_tree</code></td><td>иерархия категорий через ltree</td></tr>
+</table>
+
+<p><code>mv_sensor_daily</code> создаётся <code>WITH NO DATA</code>, получает
+уникальный индекс и обновляется в <code>migr.post_load()</code>. Уникальный
+индекс нужен для <code>REFRESH ... CONCURRENTLY</code> в будущем.</p>
+
+<h2>9. Дымовые тесты</h2>
+
+<p><code>90_smoke_tests.sql</code> — 37 проверок. Каждая проверяет не «таблица
+существует», а конкретное правило:</p>
+
+<table>
+<tr><th>Группа</th><th>Что проверяется</th></tr>
+<tr><td>Ключи и ограничения</td>
+    <td><code>UNIQUE NULLS NOT DISTINCT</code>, ci-коллация, EXCLUDE,
+        частичный уникальный индекс, FK, uuid, strict date</td></tr>
+<tr><td>Триггеры</td>
+    <td>подтипы, тревоги, аудит остатков, секция measurement</td></tr>
+<tr><td>Пакет</td>
+    <td>создание наряда, номер, работы, статус, <code>last_order_id</code>,
+        <code>ON CONFLICT</code>, автономный журнал</td></tr>
+<tr><td>Представления</td>
+    <td>41 узел оргструктуры, глубина 4, 24 листа, суточная сумма,
+        5НФ, ltree, карточка сотрудника</td></tr>
+<tr><td>Код персонала и склада</td>
+    <td>возраст, дефицит, приёмка заказа, UUID v7</td></tr>
+</table>
+
+<p>Тесты выполняются в транзакции и в конце делают <code>ROLLBACK</code>.
+Исключение — запись в <code>error_log</code>: она автономна, и это как раз
+проверяется.</p>
+
+<h2>10. Что бы изменилось в реальном проекте</h2>
+
+<ul>
+  <li><b>Пароли и секреты.</b> Вынести из <code>docker-compose.yml</code> в
+      переменные окружения или vault.</li>
+  <li><b>Резервное копирование.</b> Для учебного стенда не нужно; в реальном —
+      <code>pg_dump</code>/<code>pg_basebackup</code> и проверка восстановления.</li>
+  <li><b>Мониторинг.</b> <code>pg_stat_statements</code> уже включён, но нужен
+      сбор метрик и алерты.</li>
+  <li><b>Секции.</b> Создавать заранее по расписанию, а не только на старте.</li>
+  <li><b>Права.</b> Отдельные роли для приложения, миграции и чтения.</li>
+  <li><b>Большой объём.</b> Для сотен миллионов строк — параллельный COPY,
+      <code>UNLOGGED</code> staging, партиционирование по дате и
+      <code>COPY ... FREEZE</code>.</li>
+</ul>
+
+<h2>Коротко для защиты</h2>
+
+<div class="def">
+<p><b>Что самое важное в целевой схеме?</b> Она одинаковая для трёх миграций и
+сохраняет не только данные, но и правила: ключи, CHECK, FK, EXCLUDE,
+частичные индексы. Поэтому 37 тестов и <code>validate.py cross</code> имеют
+смысл.</p>
+<p><b>Почему так много декларативного?</b> Потому что ограничение, выраженное
+в DDL, нельзя обойти через другой путь записи. Триггер можно забыть включить,
+а <code>EXCLUDE</code> работает всегда.</p>
+<p><b>Что вызывает больше всего вопросов?</b> <code>ltree</code> вместо
+hierarchyid, <code>EXCLUDE</code> вместо триггера и <code>dblink</code> для
+автономной транзакции. По каждому есть отдельный тест.</p>
+</div>
+
+</body>
+</html>
