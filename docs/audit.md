@@ -70,7 +70,7 @@
 | `target/postgresql/01_migr_utils.sql` | служебные функции миграции |
 | `target/postgresql/02_schema.sql` | 41 таблица, ограничения, индексы |
 | `target/postgresql/03_code.sql` | триггеры, пакет, представления, MV |
-| `target/postgresql/90_smoke_tests.sql` | 37 дымовых тестов |
+| `target/postgresql/90_smoke_tests.sql` | 35 дымовых тестов |
 | `migration/oracle/*` | ora2pg, precheck, запуск |
 | `migration/mysql/*` | pgloader, staging-SQL, precheck |
 | `migration/mssql/*` | pgloader, FreeTDS, staging-SQL, precheck |
@@ -85,8 +85,9 @@
 
 ## 6. Риски и что проверить на стенде
 
-1. **Oracle-ветка** требует первого запуска: Instant Client, DBD::Oracle,
-   `sqlldr`, права `SELECT_CATALOG_ROLE`.
+1. **Oracle-ветка** требует ресурсов и первого запуска: Instant Client,
+   DBD::Oracle, `sqlldr`, права `SELECT_CATALOG_ROLE`. На этом стенде ветка
+   прогнана 10.12.2026 успешно.
 2. **MS SQL-ветка** чувствительна к FreeTDS: без `client charset = UTF-8`
    кириллица теряется.
 3. **pgloader 3.6** требует `mysql_native_password` и `utf8mb3`; на другой
