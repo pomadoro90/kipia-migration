@@ -33,6 +33,8 @@ BULK INSERT) и пост-обработка в PostgreSQL. Результаты 
 
 ## Запуск
 
+Подробная пошаговая инструкция — в [`docs/RUN.md`](docs/RUN.md).
+
 Требуется Docker Desktop (память ≥ 8 ГБ, диск ≈ 15 ГБ) и Git Bash на Windows.
 
 ```bash
@@ -82,6 +84,7 @@ migration/common/pretty.py     компактные таблицы-сводки 
 migration/uniload.py           единый загрузчик для всех источников
 validation/validate.py         сверка источник -> цель и трёх целей между собой
 validation/bench.py            разбор журналов и сводка замеров
+docs/RUN.md                    пошаговая инструкция по запуску
 docs/normalization.md          краткое описание нормализации и её проверки
 docs/audit.md                  журнал аудита: что удалено, исправлено, оставлено
 docs/manual/pdf/               методические пособия (PDF)
